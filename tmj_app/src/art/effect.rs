@@ -105,7 +105,7 @@ pub fn text(
     }
 }
 
-pub use tmj_core::img::cover::blend;
+pub use crate::widgets::cover::blend;
 
 /// a centered rect of the given size
 fn centered_rect(area: Rect, width: u16, height: u16) -> Rect {

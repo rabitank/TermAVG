@@ -86,7 +86,7 @@ impl CharactersStage {
         self.character_ves_anim_map.borrow_mut().insert_ani(
             &ve_name,
             AniImgTrans {
-                default_img_cover: tmj_core::img::halfblock::cover_halfblock,
+                default_img_cover: crate::widgets::halfblock::cover_halfblock,
                 anim_time: duration,
                 old_image: Some(old_stand_path.into()),
                 new_image: Some(new_stand_path.into()),
@@ -482,7 +482,7 @@ fn make_character_element(ls_id: i64, rect: Rect, source: String) -> VisualEleme
         rect,
         kind: VisualElementKind::Image {
             source,
-            cover_method: tmj_core::img::halfblock::cover_halfblock,
+            cover_method: crate::widgets::halfblock::cover_halfblock,
         },
         ..Default::default()
     }

@@ -9,7 +9,7 @@ use tmj_core::script::{ContextRef, ScriptValue, TypeName};
 
 use crate::{
     LAYOUT,
-    art::theme::{THEME, Theme},
+    art::theme::THEME,
     layout::Layout,
     pages::{
         behaviour::{
@@ -24,7 +24,7 @@ use crate::{
         dialogue::DialogueScene,
         script_def::var_frame,
     },
-    utils::script_args::{parse_member, parse_required_member},
+    utils::script_args::parse_required_member,
 };
 
 #[derive(TypeName)]
@@ -147,7 +147,7 @@ impl Behaviour for FrameBehaviour {
                 rect: Layout::ltwh2rect(area, &LAYOUT.frame_face_ltwh),
                 kind: VisualElementKind::Image {
                     source: String::new(),
-                    cover_method: tmj_core::img::cover::cover,
+                    cover_method: crate::widgets::cover::cover,
                 },
                 ..Default::default()
             },

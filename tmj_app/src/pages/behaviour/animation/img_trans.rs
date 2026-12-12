@@ -5,8 +5,7 @@ use std::{
 
 use ratatui::{buffer::Buffer, layout::Rect};
 use ratatui::{buffer::Cell, style::Color};
-use tmj_core::img::{halfblock::mix_into_cell, shape::CoverMethod};
-use tmj_core::img::shape::Pic;
+use crate::widgets::{halfblock::mix_into_cell, shape::CoverMethod, shape::Pic};
 use tmj_core::script::TypeName;
 
 use crate::{
@@ -27,7 +26,7 @@ pub struct AniImgTrans {
 }
 impl Default for AniImgTrans {
     fn default() -> Self {
-        Self { default_img_cover: tmj_core::img::cover::cover, anim_time: Default::default(), old_image: Default::default(), new_image: Default::default(), run_time: Default::default() }
+        Self { default_img_cover: crate::widgets::cover::cover, anim_time: Default::default(), old_image: Default::default(), new_image: Default::default(), run_time: Default::default() }
     }
 }
 impl AnyAnimation for AniImgTrans {}

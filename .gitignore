@@ -5,3 +5,7 @@
 script_env.txt
 debug.txt
 .debug.txt
+/.cursor
+save
+*.md
+/vendor

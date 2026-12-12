@@ -8,7 +8,8 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Clear, List, ListItem, ListState},
 };
-use tmj_core::{event::handler::EventDispatcher, img::shape::Pic, pathes};
+use tmj_core::{event::handler::EventDispatcher, pathes};
+use crate::widgets::shape::Pic;
 
 use crate::{LAYOUT, SETTING, art::theme, pages::pop_items::PopItem};
 

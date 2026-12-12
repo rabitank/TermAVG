@@ -11,6 +11,7 @@ pub struct CmdBuffer {
 thread_local! {
     static COMMANDBUFFER: RefCell<Vec<GameCmd>> = RefCell::new(Vec::with_capacity(32));
 }
+
 impl CmdBuffer {
     /// 任意位置可调用（无需 &mut self）
     pub fn push(cmd: GameCmd) {

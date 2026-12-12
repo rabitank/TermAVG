@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+use crate::widgets::shape::Pic;
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::KeyCode;
@@ -15,7 +16,6 @@ use ratatui::{
 use strum_macros::{Display, EnumString};
 use tmj_core::command::{CmdBuffer, GameCmd};
 use tmj_core::event::handler::EventDispatcher;
-use tmj_core::img::shape::Pic;
 use tmj_core::{audio, pathes};
 
 use crate::art::{self, theme};
@@ -81,7 +81,8 @@ impl Screen for MainScreen {
         if let Some(path) = self.current_bgm_path() {
             match load_audio_from_abspath(path) {
                 Ok(bgm) => {
-                    AUDIOM.with_borrow_mut(move |a| { let a = a.as_mut().unwrap();
+                    AUDIOM.with_borrow_mut(move |a| {
+                        let a = a.as_mut().unwrap();
                         a.track_mut(&crate::audio::Tracks::MainMenuBgm)
                             .unwrap_or_else(|| panic!("MainMenuBgm track not found"))
                             .queue(audio::AudioOp::play(bgm, 1.0));
@@ -97,7 +98,8 @@ impl Screen for MainScreen {
     }
 
     fn sleep(&mut self) -> anyhow::Result<super::ScreenActRespond> {
-        AUDIOM.with_borrow_mut(|a| { let a = a.as_mut().unwrap();
+        AUDIOM.with_borrow_mut(|a| {
+            let a = a.as_mut().unwrap();
             a.track_mut(&crate::audio::Tracks::MainMenuBgm)
                 .unwrap()
                 .stop();
@@ -373,8 +375,12 @@ impl EventDispatcher for MainScreen {
             return;
         }
         match key.code {
-            KeyCode::Down => { self.select_state.borrow_mut().select_next(); }
-            KeyCode::Up => { self.select_state.borrow_mut().select_previous(); }
+            KeyCode::Down => {
+                self.select_state.borrow_mut().select_next();
+            }
+            KeyCode::Up => {
+                self.select_state.borrow_mut().select_previous();
+            }
             KeyCode::Enter if key.is_press() => {
                 let _ = self.execute_selection();
             }

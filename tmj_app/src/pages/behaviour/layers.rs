@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use tmj_core::img::cover::cover;
+use crate::widgets::cover::cover;
 use tmj_core::script::{ScriptValue, TableRef, TypeName};
 
 use crate::{

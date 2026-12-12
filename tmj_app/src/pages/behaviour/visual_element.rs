@@ -6,9 +6,10 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
 use tmj_core::{
-    img::shape::{CoverMethod, Pic},
     pathes,
 };
+
+use crate::widgets::shape::{CoverMethod, Pic};
 
 // 使用假的Clone来满足需求罢了
 fn _default_no_draw(_: &VisualElement, _: &mut Buffer, _: Rect) -> anyhow::Result<()> {

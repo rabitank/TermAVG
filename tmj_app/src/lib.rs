@@ -11,4 +11,6 @@ pub use game_setting::GAME_SETTING;
 pub use layout::LAYOUT;
 pub mod utils;
 pub mod art;
+pub mod widgets;
+pub mod resource;
 pub use art::theme::THEME;
