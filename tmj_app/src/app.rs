@@ -1,8 +1,8 @@
 use anyhow::Context;
 use ratatui::Terminal;
+use ratatui::layout::Alignment;
 use ratatui::prelude::Backend;
 use ratatui::widgets::Paragraph;
-use ratatui::layout::Alignment;
 use std::cell::RefCell;
 use std::sync::mpsc::Receiver;
 use std::thread;
@@ -19,6 +19,8 @@ pub struct App<T: Backend> {
     pub terminal: Terminal<T>,
     pub game: RefCell<Game>,
 }
+
+
 
 impl<T: Backend> App<T> {
     pub fn new(terminal: Terminal<T>) -> Self
@@ -92,7 +94,9 @@ impl<T: Backend> App<T> {
                 game.handle_cmd(&cmd)
                     .context(format!("game handle cmd:{} failed!", cmd))?;
             }
-            app.terminal.draw(|f| game.draw(f)).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+            app.terminal
+                .draw(|f| game.draw(f))
+                .map_err(|e| anyhow::anyhow!("{e:?}"))?;
 
             thread::sleep(tick_rate.saturating_sub(last_tick.elapsed()));
 

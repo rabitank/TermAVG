@@ -1,8 +1,8 @@
 use anyhow::anyhow;
 use chrono::{FixedOffset, Utc};
 use ratatui::crossterm::event::{
-    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
-    poll, read,
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags, poll, read,
 };
 use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, enable_raw_mode};
@@ -55,9 +55,7 @@ fn init_term() -> ratatui::Terminal<ratatui::prelude::CrosstermBackend<std::io::
     ratatui::init()
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    PathResolver::global_init();
-
+pub fn init_log() -> Result<(), Box<dyn Error>> {
     let writer_path = pathes::path("log.txt");
     // Overwrite previous run logs at startup.
     OpenOptions::new()
@@ -65,9 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .write(true)
         .truncate(true)
         .open(&writer_path)?;
-    let terminal = init_term();
     provider::REPEAT_DETECTION.store(true, Ordering::Relaxed);
-    let mut app = App::new(terminal.into());
     tracing_subscriber::fmt()
         .with_timer(ChinaLocalTime)
         .with_writer(move || {
@@ -78,6 +74,30 @@ fn main() -> Result<(), Box<dyn Error>> {
                 .expect("open log file failed")
         })
         .init();
+    Ok(())
+}
+
+// 在kitty中崩溃一次发现鼠标报告未被正常关闭，因此设置panic hook
+pub fn install_panic_hook() {
+    let original_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic_info| {
+        // 1. 先尽力恢复终端，忽略错误（Drop 中 panic 会 abort）
+        let _ = ratatui::crossterm::terminal::disable_raw_mode();
+        let _ = execute!(std::io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
+        // 2. 再调用原始 hook，打印 panic 信息和 backtrace
+        original_hook(panic_info);
+    }));
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    install_panic_hook();
+    // Path
+    PathResolver::global_init();
+    // Log
+    init_log()?;
+
+    let terminal = init_term();
+    let mut app = App::new(terminal.into());
 
     let (game_looper, reciver) = EventLooper::new(8, FRAME_DURATION.into());
     EventSender::init(game_looper.sender.clone());
@@ -85,23 +105,25 @@ fn main() -> Result<(), Box<dyn Error>> {
     let res = App::main_loop(
         &mut app,
         &reciver,
-        Duration::from_millis(FRAME_DURATION.into())
+        Duration::from_millis(FRAME_DURATION.into()),
     );
     EventManager::with_looper(|l| l.stop());
+
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        AUDIOM.with(|a| { let _ = a.replace(None); });
+        AUDIOM.with(|a| {
+            let _ = a.replace(None);
+        });
     }));
-    //  recorve origin terminal content, close mouse report
-    execute!(
-        app.terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture
-    )?;
 
     if let Err(err) = res {
         info!("{err:?}");
     }
+
+    // 回复终端
+    let _ = ratatui::crossterm::terminal::disable_raw_mode();
+    let _ = execute!(std::io::stdout(), LeaveAlternateScreen, DisableMouseCapture);
     ratatui::restore();
+
     tracing::info!("process exit");
     std::process::exit(0);
 }
