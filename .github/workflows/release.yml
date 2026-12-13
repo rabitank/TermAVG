@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [ main, steam]
+    branches: [ main, steam_work]
 
 env:
   CARGO_TERM_COLOR: always
