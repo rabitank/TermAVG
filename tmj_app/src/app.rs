@@ -14,13 +14,12 @@ use tmj_core::event::{GameEvent, handler::EventDispatcher};
 
 use crate::game::Game;
 use crate::setting::SETTING;
+use crate::steam::SteamManager;
 
 pub struct App<T: Backend> {
     pub terminal: Terminal<T>,
     pub game: RefCell<Game>,
 }
-
-
 
 impl<T: Backend> App<T> {
     pub fn new(terminal: Terminal<T>) -> Self
@@ -39,6 +38,12 @@ impl<T: Backend> App<T> {
     where
         T::Error: std::error::Error + Send + Sync + 'static,
     {
+        if SteamManager::restart_if_necessary() {
+            return Err(anyhow::anyhow!("retart game within steam"));
+        }
+
+        SteamManager::init();
+
         let mut last_tick = std::time::Instant::now();
         let mut game = app.game.borrow_mut();
         EventManager::with_looper(|l| {
@@ -103,6 +108,9 @@ impl<T: Backend> App<T> {
             if game.game_flow.borrow().is_ready_quit() {
                 break Ok(());
             }
+
+            SteamManager::with_client(|c| c.run_callbacks());
         }
+
     }
 }
