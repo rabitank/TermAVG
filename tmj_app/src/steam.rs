@@ -1,11 +1,17 @@
-use std::{
-    sync::{Mutex, OnceLock},
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex, OnceLock,
 };
 
 pub use steamworks;
-use steamworks::{AppId, Client};
+use steamworks::{AppId, CallbackHandle, Client};
 
 static INSTANCE: OnceLock<Mutex<SteamManager>> = OnceLock::new();
+
+/// `UserStatsReceived` 是否已经成功回调过。
+static STATS_READY: AtomicBool = AtomicBool::new(false);
+/// 在统计就绪前触发的成就，先记下来，等回调后补发。
+static PENDING_ACHIEVEMENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// TerminalLove 的 Steam AppID（见 steam/app_build.vdf）。
 const DEFAULT_APPID: u32 = 5845400;
@@ -19,18 +25,32 @@ fn app_id() -> u32 {
 
 pub struct SteamManager {
     client: Client,
+    /// 保持回调注册；drop 掉这个 handle 回调就没了。
+    _stats_callback: CallbackHandle,
 }
 
 impl SteamManager {
     pub fn init() {
         match Client::init() {
             Ok(client) => {
+                let own_id = client.user().steam_id().raw();
+
+                let stats_callback = client.register_callback(
+                    move |val: steamworks::UserStatsReceived| {
+                        if val.steam_id.raw() == own_id && val.result.is_ok() {
+                            STATS_READY.store(true, Ordering::Relaxed);
+                            tracing::debug!("Steam user stats received");
+                        }
+                    },
+                );
+
                 // 拉取当前用户的统计/成就；UserStatsReceived 会在主循环的
                 // run_callbacks() 里被处理。
-                client
-                    .user_stats()
-                    .request_user_stats(client.user().steam_id().raw());
-                let _ = INSTANCE.set(Mutex::new(SteamManager { client }));
+                client.user_stats().request_user_stats(own_id);
+                let _ = INSTANCE.set(Mutex::new(SteamManager {
+                    client,
+                    _stats_callback: stats_callback,
+                }));
             }
             Err(err) => {
                 // 非 Steam 环境（本地开发、deb/arch 包）不应该因此崩溃。
@@ -57,13 +77,19 @@ impl SteamManager {
         steamworks::restart_app_if_necessary(AppId(app_id()))
     }
 
+    /// 每帧调用：处理 Steam 回调，并补发统计就绪前排队的成就。
+    pub fn tick() {
+        Self::with_client(|client| client.run_callbacks());
+        Self::flush_pending_achievements();
+    }
+
     /// 解锁一个 Steam 成就，参数是 Steamworks 后台里的 API Name。
     ///
     /// `set()` 只修改内存状态，必须再调用 `store_stats()` 才会同步到
     /// Steam 服务器并触发 Overlay 提示，所以这里两步都做。
     ///
-    /// 返回 `true` 表示成就已解锁（或之前就解锁过）；Steam 不可用、
-    /// 成就名不存在时返回 `false`，不会 panic。
+    /// 如果 `UserStatsReceived` 还没到，会先排队，等 `tick()` 里回调处理完
+    /// 再自动补发。返回 `true` 表示当前已经解锁成功。
     pub fn unlock_achievement(api: impl AsRef<str>) -> bool {
         let name = api.as_ref();
 
@@ -72,11 +98,46 @@ impl SteamManager {
             return false;
         }
 
+        if !STATS_READY.load(Ordering::Relaxed) {
+            let mut pending = PENDING_ACHIEVEMENTS.lock().unwrap();
+            if !pending.iter().any(|n| n == name) {
+                tracing::debug!("queue achievement until Steam stats are ready: {name}");
+                pending.push(name.to_owned());
+                // Steam 一直不可用时避免无限增长。
+                if pending.len() > 64 {
+                    pending.remove(0);
+                }
+            }
+            return false;
+        }
+
         let mut unlocked = false;
         Self::with_client(|client| {
             unlocked = unlock_now(client, name);
         });
         unlocked
+    }
+
+    fn flush_pending_achievements() {
+        if !STATS_READY.load(Ordering::Relaxed) {
+            return;
+        }
+
+        let pending: Vec<String> = {
+            let mut guard = PENDING_ACHIEVEMENTS.lock().unwrap();
+            std::mem::take(&mut *guard)
+        };
+
+        for name in pending {
+            let mut unlocked = false;
+            Self::with_client(|client| {
+                unlocked = unlock_now(client, &name);
+            });
+            if !unlocked {
+                // 统计已就绪还失败，通常说明后台没有这个 API Name，不再重试。
+                tracing::warn!("Steam achievement still failed after stats ready: {name}");
+            }
+        }
     }
 }
 

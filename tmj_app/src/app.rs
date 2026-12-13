@@ -109,7 +109,7 @@ impl<T: Backend> App<T> {
                 break Ok(());
             }
 
-            SteamManager::with_client(|c| c.run_callbacks());
+            SteamManager::tick();
         }
 
     }
