@@ -17,19 +17,41 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
       is_release: ${{ steps.ver.outputs.is_release }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - id: ver
         name: Compute version
         shell: bash
         run: |
-          # Tag builds (v1.2.3) use the tag; branch builds use a valid,
-          # strictly increasing fallback that both dpkg and makepkg accept.
+          set -euo pipefail
+
+          # Release builds always use the tag (v1.2.3 -> 1.2.3).
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
             echo "is_release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "version=0.0.0+build.${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-            echo "is_release=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+
+          # Branch builds take major.minor from tmj_terminal/Cargo.toml and bump
+          # the patch once per commit since that version string was last changed.
+          # Bump `version` there when cutting a release; subsequent commits
+          # automatically become 0.3.1, 0.3.2, ...
+          CARGO_VER=$(tr -d '\r' < tmj_terminal/Cargo.toml \
+            | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n1)
+          BASE="${CARGO_VER%%[-+]*}"
+          IFS=. read -r MAJOR MINOR PATCH <<< "$BASE"
+
+          BUMP_COMMIT=$(git log -1 --format=%H -S"version = \"${CARGO_VER}\"" \
+            -- tmj_terminal/Cargo.toml || true)
+          if [[ -n "$BUMP_COMMIT" ]]; then
+            N=$(git rev-list --count "${BUMP_COMMIT}..HEAD")
+          else
+            N=$(git rev-list --count HEAD)
+          fi
+
+          echo "version=${MAJOR}.${MINOR}.$((PATCH + N))" >> "$GITHUB_OUTPUT"
+          echo "is_release=false" >> "$GITHUB_OUTPUT"
 
   build-windows:
     needs: prepare
