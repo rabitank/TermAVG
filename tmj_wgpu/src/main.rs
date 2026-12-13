@@ -16,6 +16,7 @@ use tmj_app::app::App;
 use tmj_app::audio::AUDIOM;
 use tmj_app::art::theme::{BLACK, DARK_GRAY, LIGHT_GRAY, MID_GRAY, WHITE};
 use tmj_app::setting::SETTING;
+use tmj_app::steam::SteamManager;
 use tmj_core::command::CmdBuffer;
 use tmj_core::event::handler::EventDispatcher;
 use tmj_core::event::looper::EventLooper;
@@ -502,6 +503,8 @@ impl ApplicationHandler for AppHandler {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        SteamManager::tick();
+
         match &mut self.phase {
             Some(AppPhase::Launch(launch)) => {
                 if launch.should_exit {
@@ -578,6 +581,12 @@ impl ApplicationHandler for AppHandler {
 
 fn main() {
     init_log();
+
+    if SteamManager::restart_if_necessary() {
+        tracing::info!("relaunching through Steam");
+        return;
+    }
+    SteamManager::init();
 
     let event_loop = EventLoop::new().unwrap();
     let mut handler = AppHandler {

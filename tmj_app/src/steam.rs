@@ -81,6 +81,28 @@ impl SteamManager {
     pub fn tick() {
         Self::with_client(|client| client.run_callbacks());
         Self::flush_pending_achievements();
+        Self::maybe_test_achievement();
+    }
+
+    /// 开发用：`TMJ_TEST_ACHIEVEMENT=ACH_NAME` 时，在统计就绪后自动解锁一次。
+    fn maybe_test_achievement() {
+        static DONE: AtomicBool = AtomicBool::new(false);
+
+        if DONE.load(Ordering::Relaxed) {
+            return;
+        }
+        let Ok(name) = std::env::var("TMJ_TEST_ACHIEVEMENT") else {
+            return;
+        };
+        if name.is_empty() || !STATS_READY.load(Ordering::Relaxed) {
+            return;
+        }
+
+        DONE.store(true, Ordering::Relaxed);
+        tracing::info!("test achievement requested: {name}");
+        if !Self::unlock_achievement(&name) {
+            tracing::warn!("test achievement failed: {name}");
+        }
     }
 
     /// 解锁一个 Steam 成就，参数是 Steamworks 后台里的 API Name。

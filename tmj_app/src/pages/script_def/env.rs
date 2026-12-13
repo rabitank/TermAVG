@@ -13,10 +13,7 @@ use crate::{
             BaseVariable, Character, Layer, TextObj, VBg, VBgm, VChapter, VCharacterLs, VEnvEffect,
             VFrame, VLayerLs, VParagraph, VVoice, var_frame, var_layer_ls,
         },
-    },
-    setting::SETTING,
-    utils::preparse_script,
-    utils::script_args::{self, parse_arg, parse_required_arg},
+    }, setting::SETTING, steam::SteamManager, utils::{preparse_script, script_args::{self, parse_arg, parse_required_arg}},
 };
 
 macro_rules! script_str {
@@ -50,6 +47,7 @@ script_sym!(SEE, Function, "注视/看向效果");
 script_sym!(VOICE, Function, "播放语音");
 script_sym!(LOG, Function, "写入日志");
 script_sym!(REBUILD, Function, "重新预处理 setting 指定的 fs 脚本");
+script_sym!(ACHIEVEMENT, Function, "解锁steam成就");
 
 /// 重新预处理 `setting.toml` 中 `preprogress_script` 列出的 fs 脚本（生成对应 fss）。
 pub fn rebuild_preprogress_scripts() -> anyhow::Result<()> {
@@ -206,10 +204,16 @@ pub fn init_env(ctx: ContextRef, behaviours: crate::pages::behaviour::BehaviourM
             Ok(ScriptValue::Nil)
         });
     }
-
     {
         ctx.set_global_func(REBUILD, |_ctx, _args| {
             rebuild_preprogress_scripts()?;
+            Ok(ScriptValue::Nil)
+        });
+    }
+    {
+        ctx.set_global_func(ACHIEVEMENT, |_ctx, args| {
+            let api = parse_required_arg(&args, 0, ScriptValue::as_string)?;
+            SteamManager::unlock_achievement(api);
             Ok(ScriptValue::Nil)
         });
     }
