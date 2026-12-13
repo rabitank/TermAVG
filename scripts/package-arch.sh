@@ -5,6 +5,9 @@ TARGET="${1:?Usage: $0 <target-triple>}"
 VERSION="${2:?Usage: $0 <target-triple> <version>}"
 VARIANT="${3:?Usage: $0 <target-triple> <version> <tmj|tmj-wgpu>}"
 VERSION="${VERSION#v}"
+# makepkg does not allow hyphens or whitespace in pkgver; use the Arch convention.
+PKGVER="${VERSION//-/_}"
+PKGVER="${PKGVER// /_}"
 
 case "$TARGET" in
     x86_64-unknown-linux-gnu)   ARCH_LINUX="x86_64" ;;
@@ -22,10 +25,11 @@ PKG_DIR="pkg/arch"
 WORKDIR="$(pwd)"
 
 cp "${STAGING}/${BINARY}" "${STAGING}/README.md" "${STAGING}/LICENSE" "doc/logo.png" "${PKG_DIR}/"
-sed "s/__VERSION__/${VERSION}/g" "${PKG_DIR}/${PKG_TEMPLATE}" > "${PKG_DIR}/PKGBUILD"
+# Strip CR so a checked-out-with-CRLF template never reaches makepkg.
+sed "s/__VERSION__/${PKGVER}/g" "${PKG_DIR}/${PKG_TEMPLATE}" | tr -d '\r' > "${PKG_DIR}/PKGBUILD"
 
 PACKAGE_NAME=$(grep '^pkgname=' "${PKG_DIR}/PKGBUILD" | cut -d= -f2)
-ARTIFACT="${PACKAGE_NAME}-${VERSION}-1-${ARCH_LINUX}.pkg.tar.zst"
+ARTIFACT="${PACKAGE_NAME}-${PKGVER}-1-${ARCH_LINUX}.pkg.tar.zst"
 
 docker run --rm \
     -v "${WORKDIR}:/workspace" \

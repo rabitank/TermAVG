@@ -6,6 +6,12 @@ VERSION="${2:?Usage: $0 <target-triple> <version>}"
 VARIANT="${3:?Usage: $0 <target-triple> <version> <tmj|tmj-wgpu>}"
 VERSION="${VERSION#v}"
 
+# dpkg requires the version to start with a digit (so branch names are invalid).
+if [[ ! "$VERSION" =~ ^[0-9] ]]; then
+    echo "Invalid Debian version '$VERSION': must start with a digit" >&2
+    exit 1
+fi
+
 case "$TARGET" in
     x86_64-unknown-linux-gnu)   DEB_ARCH="amd64" ;;
     *) echo "Unsupported target for .deb: $TARGET"; exit 1 ;;

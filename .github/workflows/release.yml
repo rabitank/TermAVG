@@ -2,37 +2,61 @@ name: Release
 
 on:
   push:
-    branches: [ main, steam_work]
+    tags:
+      - 'v*'
+    branches: [ main, steam_work ]
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      is_release: ${{ steps.ver.outputs.is_release }}
+    steps:
+      - id: ver
+        name: Compute version
+        shell: bash
+        run: |
+          # Tag builds (v1.2.3) use the tag; branch builds use a valid,
+          # strictly increasing fallback that both dpkg and makepkg accept.
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            echo "is_release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=0.0.0+build.${GITHUB_RUN_NUMBER}.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+            echo "is_release=false" >> "$GITHUB_OUTPUT"
+          fi
+
   build-windows:
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build and package zip
         shell: pwsh
         run: |
-          $v = '${{ github.ref_name }}' -replace '^v', ''
-          ./scripts/build.ps1 -Target x86_64-pc-windows-msvc -Version $v
+          ./scripts/build.ps1 -Target x86_64-pc-windows-msvc -Version '${{ needs.prepare.outputs.version }}'
       - uses: actions/upload-artifact@v4
         with:
           name: windows
           path: target/artifacts/*.zip
 
   build-linux:
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
         run: bash scripts/install-cross-deps.sh
       - name: Build
-        run: TMJ_VERSION="${GITHUB_REF_NAME#v}" bash scripts/build.sh x86_64-unknown-linux-gnu
+        run: TMJ_VERSION='${{ needs.prepare.outputs.version }}' bash scripts/build.sh x86_64-unknown-linux-gnu
       - name: Package all zips
         run: |
-          V="${GITHUB_REF_NAME#v}"
+          V='${{ needs.prepare.outputs.version }}'
           for variant in tmj tmj-wgpu; do
             bash scripts/package-zip.sh x86_64-unknown-linux-gnu "$V" "$variant"
           done
@@ -46,7 +70,7 @@ jobs:
           path: staging/
 
   package-deb:
-    needs: build-linux
+    needs: [prepare, build-linux]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -60,14 +84,14 @@ jobs:
           name: linux-staging
           path: staging
       - name: Package .deb
-        run: bash scripts/package-deb.sh x86_64-unknown-linux-gnu '${{ github.ref_name }}' ${{ matrix.variant }}
+        run: bash scripts/package-deb.sh x86_64-unknown-linux-gnu '${{ needs.prepare.outputs.version }}' ${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
           name: deb-${{ matrix.variant }}
           path: target/artifacts/*.deb
 
   package-arch:
-    needs: build-linux
+    needs: [prepare, build-linux]
     runs-on: ubuntu-latest
     strategy:
       matrix:
@@ -81,14 +105,16 @@ jobs:
           name: linux-staging
           path: staging
       - name: Package .pkg.tar.zst
-        run: bash scripts/package-arch.sh x86_64-unknown-linux-gnu '${{ github.ref_name }}' ${{ matrix.variant }}
+        run: bash scripts/package-arch.sh x86_64-unknown-linux-gnu '${{ needs.prepare.outputs.version }}' ${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
           name: arch-${{ matrix.variant }}
           path: target/artifacts/*.pkg.tar.zst
 
   draft:
-    needs: [build-windows, build-linux, package-deb, package-arch]
+    # Only tagged builds become (draft) releases; branch pushes just produce artifacts.
+    needs: [prepare, build-windows, build-linux, package-deb, package-arch]
+    if: needs.prepare.outputs.is_release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
