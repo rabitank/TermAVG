@@ -25,6 +25,9 @@ PKG_DIR="pkg/arch"
 WORKDIR="$(pwd)"
 
 cp "${STAGING}/${BINARY}" "${STAGING}/README.md" "${STAGING}/LICENSE" "doc/logo.png" "${PKG_DIR}/"
+if [[ -f "${STAGING}/libsteam_api.so" ]]; then
+    cp "${STAGING}/libsteam_api.so" "${PKG_DIR}/"
+fi
 # Strip CR so a checked-out-with-CRLF template never reaches makepkg.
 sed "s/__VERSION__/${PKGVER}/g" "${PKG_DIR}/${PKG_TEMPLATE}" | tr -d '\r' > "${PKG_DIR}/PKGBUILD"
 
@@ -45,6 +48,6 @@ docker run --rm \
 
 sudo mkdir -p target/artifacts
 sudo cp "${PKG_DIR}/${ARTIFACT}" target/artifacts/
-sudo rm -f "${PKG_DIR}/${BINARY}" "${PKG_DIR}/README.md" "${PKG_DIR}/LICENSE" "${PKG_DIR}/PKGBUILD"
+sudo rm -f "${PKG_DIR}/${BINARY}" "${PKG_DIR}/README.md" "${PKG_DIR}/LICENSE" "${PKG_DIR}/libsteam_api.so" "${PKG_DIR}/PKGBUILD"
 
 echo "Built target/artifacts/${ARTIFACT}"

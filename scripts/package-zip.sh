@@ -22,6 +22,10 @@ cp "${STAGING}/${BINARY}" "$ZIP_DIR/"
 cp "${STAGING}/README.md" "$ZIP_DIR/"
 cp "${STAGING}/LICENSE"     "$ZIP_DIR/"
 cp doc/logo.png             "$ZIP_DIR/logo.png"
+# Runtime dependency of the Steam-enabled binaries (no-op for variants that don't need it).
+if [[ -f "${STAGING}/libsteam_api.so" ]]; then
+    cp "${STAGING}/libsteam_api.so" "$ZIP_DIR/"
+fi
 
 mkdir -p target/artifacts
 cd "$ZIP_DIR"

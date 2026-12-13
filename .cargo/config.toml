@@ -1,0 +1,5 @@
+# Linux: also search for shared libraries next to the executable.
+# Required for libsteam_api.so, which must ship alongside tmj_terminal/tmj_wgpu.
+# The dynamic loader does NOT search the executable's directory (or cwd) by default.
+[target.'cfg(target_os = "linux")']
+rustflags = ["-C", "link-arg=-Wl,-rpath,$ORIGIN"]
