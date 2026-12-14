@@ -69,7 +69,9 @@ jobs:
 
   build-linux:
     needs: prepare
-    runs-on: ubuntu-latest
+    # Pin to Ubuntu 24.04 (glibc 2.39) so Linux binaries run in Steam Linux
+    # Runtime 4 / sniper (glibc 2.41). ubuntu-latest is newer and breaks it.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Install deps
