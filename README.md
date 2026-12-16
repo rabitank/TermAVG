@@ -17,21 +17,20 @@
 <p align="center">
   <img src="doc/example.png" alt="Windows Terminal screenshot" width="480" height="320">
 </p>
-
-- **Dual rendering modes**: Terminal TUI (`tmj_terminal`) + GPU-accelerated window (`tmj_egui`)
-- **Terminal rendering**: TUI drawing and event handling via `ratatui` + `crossterm`
-- **GPU rendering**: Fullscreen, 1:2 character grid, CJK font support via `eframe` + `soft_ratatui`
-- **Script-driven**: Built-in script parser with assignment, calls, `wait`, chaining, and more
-- **Modular workspace**: `tmj_app`, `tmj_core`, `tmj_macro`, `tmj_terminal`, `tmj_egui`
-- **Configurable startup**: Resolution, font, resource paths, and layout via `setting.toml`
-- **Audio & resources**: Character sprites, expressions, and audio playback
+some features:
+terminal mode: as Terminal Tui application/game natively;
+window mode: as Window application,but only use utf-8 characters to render;
+script driven: you can use native sample scripts to control behaviour. but also you can't control the flow because it is very sample;
+configurable: a lot configrtion of resolution, font, resource, effects, attach layer... in 'setting.toml'
+audio: it has audio playback and track.
+save and load: it uses the script env to save and load, so don't need to design load and save.
 
 ## Quick Start
 
 ### Prerequisites
 
 - Rust toolchain (stable, supporting `edition = "2024"`)
-- Windows / Linux / macOS terminal
+- any morden terminal
 
 ### Clone & Build
 
@@ -203,13 +202,13 @@ Scripts use `#number` as section separators (e.g. `#1`, `#2`). The engine reads 
 
 | Syntax | Description |
 |--------|-------------|
-| `变量 = 值` | Assignment |
-| `变量 = 命令 参数...` | Command return value assignment |
-| `对象.方法 参数...` | Method call |
-| `set 路径 参数...` | Set value |
-| `once 路径 参数...` | One-shot command, auto-reverted at section end |
+| `param = val` | Assignment |
+| `param = command args...` | Command return value assignment |
+| `obj.method args...` | Method call |
+| `set path args...` | Set value |
+| `once path args...` | One-shot command, auto-reverted at section end |
 | `wait 0.5` | Wait for specified seconds |
-| `命令1 -> 命令2` | Chained call |
+| `command1 -> command2` | Chained call, but won't wait |
 
 > Runtime environment info is written to `script_env.txt` on startup for debugging.
 > See the [example script](https://github.com/rabitank/TermAVG/blob/main/resource/script_example.fs).
@@ -233,10 +232,8 @@ A shortcut bar is displayed at the bottom of every page.
 ## Dependencies
 
 - **TUI**: [ratatui](https://github.com/ratatui/ratatui), [crossterm](https://github.com/crossterm-rs/crossterm)
-- **GPU rendering**: [eframe](https://github.com/emilk/egui), [soft_ratatui](https://github.com/gold-silver-copper/soft_ratatui)
 - **Serialization**: [serde](https://github.com/serde-rs/serde), [toml](https://github.com/toml-rs/toml)
 - **Audio**: [rodio](https://github.com/RustAudio/rodio)
-- **Other**: `tracing`, `anyhow`, `image`, `strum`, `fontdue`, `cosmic-text`
 
 ## Contributing
 
