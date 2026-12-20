@@ -1,51 +1,77 @@
-// audience: internal
-// # post-processor
-// contain 模式的自定义 PostProcessor：把固定的内容纹理按宽高比等比缩放
-// （不允许缩小）后铺到可变大小的 surface，居中显示；当内容比窗口大时
-// 裁剪并对齐到底部（保留底部对话框）。
+// 自定义 PostProcessor：保持宽高比（contain）把固定逻辑分辨率的内容纹理
+// 用 GPU 最近邻采样铺到窗口/全屏 surface 上。
+//
+// 关键点：
+// - uniform 只在 surface 尺寸变化时计算一次，process 里只执行预构建的 RenderBundle
+// - 不做每帧日志/分配
+// - 固定逻辑分辨率 239×67，由 Viewport::Shrink 在 backend 里保证终端格数不变
 
 use std::mem::size_of;
 use std::num::NonZeroU64;
 
-use ratatui_wgpu::PostProcessor;
-use wgpu::{
+use bytemuck::{Pod, Zeroable};
+use ratatui_wgpu::wgpu::{
     include_wgsl, AddressMode, BindGroupDescriptor, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType, Buffer,
-    BufferBindingType, BufferDescriptor, BufferUsages, Color, ColorTargetState, ColorWrites,
-    CommandEncoder, Device, FilterMode, FragmentState, LoadOp, MipmapFilterMode, MultisampleState,
-    Operations, PipelineCompilationOptions, PipelineLayoutDescriptor, PrimitiveState,
-    PrimitiveTopology, Queue, RenderBundle, RenderBundleDescriptor, RenderBundleEncoderDescriptor,
-    RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor,
-    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, StoreOp, SurfaceConfiguration,
-    TextureSampleType, TextureView, TextureViewDimension, VertexState,
+    BufferBindingType, BufferUsages, Color,
+    ColorTargetState, ColorWrites, CommandEncoder, Device, FilterMode, FragmentState, LoadOp,
+    MipmapFilterMode, MultisampleState, Operations, PipelineCompilationOptions,
+    PipelineLayoutDescriptor, PrimitiveState, PrimitiveTopology, Queue, RenderBundle,
+    RenderBundleDescriptor, RenderBundleEncoderDescriptor, RenderPassColorAttachment,
+    RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType,
+    SamplerDescriptor, ShaderStages, StoreOp, SurfaceConfiguration, TextureSampleType,
+    TextureView, TextureViewDimension, VertexState,
+    util::{BufferInitDescriptor, DeviceExt},
 };
+use ratatui_wgpu::PostProcessor;
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ContainUniforms {
-    // (offset_x, offset_y, scale, _)
-    offset_scale: [f32; 4],
-    // (content_w, content_h, use_srgb, _)
-    content_size: [f32; 4],
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct BlitUniforms {
+    // 内容在 surface 上的矩形 (x, y, width, height)，单位为物理像素
+    dest: [f32; 4],
+    // x: surface 是否为 sRGB
+    params: [f32; 4],
 }
 
 /// 内容纹理的像素尺寸，在构建 backend 时通过 UserData 传入。
-pub struct ContainSettings {
+#[derive(Clone, Copy)]
+pub struct ScalingSettings {
     pub content_width: u32,
     pub content_height: u32,
 }
 
-pub struct ContainPostProcessor {
+pub struct ScalingPostProcessor {
     uniforms: Buffer,
     bindings: BindGroupLayout,
     sampler: Sampler,
     pipeline: RenderPipeline,
     blitter: RenderBundle,
-    content: ContainSettings,
+    content: ScalingSettings,
+    last_surface: Option<(u32, u32)>,
 }
 
-impl PostProcessor for ContainPostProcessor {
-    type UserData = ContainSettings;
+fn compute_uniforms(content: ScalingSettings, surface_config: &SurfaceConfiguration) -> BlitUniforms {
+    let content_w = content.content_width.max(1) as f32;
+    let content_h = content.content_height.max(1) as f32;
+    let surf_w = surface_config.width.max(1) as f32;
+    let surf_h = surface_config.height.max(1) as f32;
+
+    // contain：保持宽高比，完整显示内容，多余区域留黑边
+    let scale = (surf_w / content_w).min(surf_h / content_h);
+    let disp_w = content_w * scale;
+    let disp_h = content_h * scale;
+    let offset_x = (surf_w - disp_w) * 0.5;
+    let offset_y = (surf_h - disp_h) * 0.5;
+
+    BlitUniforms {
+        dest: [offset_x, offset_y, disp_w, disp_h],
+        params: [if surface_config.format.is_srgb() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+    }
+}
+
+impl PostProcessor for ScalingPostProcessor {
+    type UserData = ScalingSettings;
 
     fn compile(
         device: &Device,
@@ -53,11 +79,11 @@ impl PostProcessor for ContainPostProcessor {
         surface_config: &SurfaceConfiguration,
         user_data: Self::UserData,
     ) -> Self {
-        let uniforms = device.create_buffer(&BufferDescriptor {
-            label: Some("Contain Blit Uniforms"),
-            size: size_of::<ContainUniforms>() as u64,
-            usage: BufferUsages::COPY_DST | BufferUsages::UNIFORM,
-            mapped_at_creation: false,
+        let initial = compute_uniforms(user_data, surface_config);
+        let uniforms = device.create_buffer_init(&BufferInitDescriptor {
+            label: Some("Scaling Blit Uniforms"),
+            contents: bytemuck::bytes_of(&initial),
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
 
         let sampler = device.create_sampler(&SamplerDescriptor {
@@ -71,7 +97,7 @@ impl PostProcessor for ContainPostProcessor {
         });
 
         let layout = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Contain Blit Bindings Layout"),
+            label: Some("Scaling Blit Bindings Layout"),
             entries: &[
                 BindGroupLayoutEntry {
                     binding: 0,
@@ -95,7 +121,7 @@ impl PostProcessor for ContainPostProcessor {
                     ty: BindingType::Buffer {
                         ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(size_of::<ContainUniforms>() as u64),
+                        min_binding_size: NonZeroU64::new(size_of::<BlitUniforms>() as u64),
                     },
                     count: None,
                 },
@@ -105,13 +131,13 @@ impl PostProcessor for ContainPostProcessor {
         let shader = device.create_shader_module(include_wgsl!("shaders/contain_blit.wgsl"));
 
         let pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
-            label: Some("Contain Blit Layout"),
+            label: Some("Scaling Blit Layout"),
             bind_group_layouts: &[&layout],
             immediate_size: 0,
         });
 
         let pipeline = device.create_render_pipeline(&RenderPipelineDescriptor {
-            label: Some("Contain Blitter Pipeline"),
+            label: Some("Scaling Blitter Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: VertexState {
                 module: &shader,
@@ -156,6 +182,7 @@ impl PostProcessor for ContainPostProcessor {
             pipeline,
             blitter,
             content: user_data,
+            last_surface: Some((surface_config.width, surface_config.height)),
         }
     }
 
@@ -174,6 +201,7 @@ impl PostProcessor for ContainPostProcessor {
             surface_config,
             &self.pipeline,
         );
+        self.last_surface = None;
     }
 
     fn process(
@@ -184,59 +212,15 @@ impl PostProcessor for ContainPostProcessor {
         surface_config: &SurfaceConfiguration,
         surface_view: &TextureView,
     ) {
-        let content_w = self.content.content_width as f32;
-        let content_h = self.content.content_height as f32;
-        let surf_w = surface_config.width as f32;
-        let surf_h = surface_config.height as f32;
-
-        // contain：等比缩放，且不允许缩小（scale >= 1）。
-        let contain_scale = (surf_w / content_w).min(surf_h / content_h);
-        let scale = contain_scale.max(1.0);
-
-        let disp_w = content_w * scale;
-        let disp_h = content_h * scale;
-
-        let offset_x = (surf_w - disp_w) / 2.0;
-        let offset_y = if disp_h > surf_h {
-            // 内容比窗口高（字号过大被裁剪）：对齐到底部。
-            surf_h - disp_h
-        } else {
-            (surf_h - disp_h) / 2.0
-        };
-
-        tracing::info!(
-            "contain blit: surf {}x{} content {}x{} scale {:.3} offset {:.1}x{:.1}",
-            surf_w,
-            surf_h,
-            content_w,
-            content_h,
-            scale,
-            offset_x,
-            offset_y
-        );
-
-        let use_srgb = if surface_config.format.is_srgb() {
-            1.0
-        } else {
-            0.0
-        };
-
-        {
-            let mut uniforms = queue
-                .write_buffer_with(
-                    &self.uniforms,
-                    0,
-                    NonZeroU64::new(size_of::<ContainUniforms>() as u64).unwrap(),
-                )
-                .unwrap();
-            uniforms.copy_from_slice(bytemuck::bytes_of(&ContainUniforms {
-                offset_scale: [offset_x, offset_y, scale, 0.0],
-                content_size: [content_w, content_h, use_srgb, 0.0],
-            }));
+        let surface = (surface_config.width, surface_config.height);
+        if self.last_surface != Some(surface) {
+            let uniforms = compute_uniforms(self.content, surface_config);
+            queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+            self.last_surface = Some(surface);
         }
 
         let mut pass = encoder.begin_render_pass(&RenderPassDescriptor {
-            label: Some("Contain Blit Pass"),
+            label: Some("Scaling Blit Pass"),
             color_attachments: &[Some(RenderPassColorAttachment {
                 view: surface_view,
                 resolve_target: None,
@@ -263,7 +247,7 @@ fn build_blitter(
     pipeline: &RenderPipeline,
 ) -> RenderBundle {
     let bindings = device.create_bind_group(&BindGroupDescriptor {
-        label: Some("Contain Blit Bindings"),
+        label: Some("Scaling Blit Bindings"),
         layout,
         entries: &[
             BindGroupEntry {
@@ -282,7 +266,7 @@ fn build_blitter(
     });
 
     let mut encoder = device.create_render_bundle_encoder(&RenderBundleEncoderDescriptor {
-        label: Some("Contain Blit Pass Encoder"),
+        label: Some("Scaling Blit Pass Encoder"),
         color_formats: &[Some(surface_config.format)],
         depth_stencil: None,
         sample_count: 1,
@@ -294,6 +278,6 @@ fn build_blitter(
     encoder.draw(0..3, 0..1);
 
     encoder.finish(&RenderBundleDescriptor {
-        label: Some("Contain Blit Pass Bundle"),
+        label: Some("Scaling Blit Pass Bundle"),
     })
 }

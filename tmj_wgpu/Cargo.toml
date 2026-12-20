@@ -23,6 +23,8 @@ ratatui-wgpu = "0.5.0"
 winit = "0.30"
 display-info = "0.5"
 pollster = "0.4.0"
+bytemuck = { version = "1", features = ["derive"] }
+ttf-parser = "0.25"
 
 [build-dependencies]
 winres = "0.1"

@@ -1,5 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod post_processor;
+
+use post_processor::{ScalingPostProcessor, ScalingSettings};
+
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
@@ -13,7 +17,7 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, Paragraph},
     Frame, Terminal,
 };
-use ratatui_wgpu::{Builder, Dimensions, Font, WgpuBackend};
+use ratatui_wgpu::{Builder, Dimensions, Font, Viewport, WgpuBackend};
 use tmj_app::app::App;
 use tmj_app::audio::AUDIOM;
 use tmj_app::art::theme::{BLACK, DARK_GRAY, LIGHT_GRAY, MID_GRAY, WHITE};
@@ -33,8 +37,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton as WinitMouseBtn, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::dpi::PhysicalSize;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{Window, WindowAttributes};
+use winit::window::{Fullscreen, Window, WindowAttributes};
 
 use crossterm::event::{
     KeyCode, KeyEventKind, KeyEventState, KeyModifiers, MouseButton as CtMouseBtn, MouseEvent,
@@ -56,33 +61,15 @@ struct SizePreset {
     font_size: u32,
 }
 
-const PRESETS: [SizePreset; 3] = [
+const PRESETS: [SizePreset; 4] = [
+    SizePreset { name: "自动全屏", desc: "适配屏幕分辨率，保持画面比例", cell_h: 0, cell_w: 0, font_size: 0 },
     SizePreset { name: "1K",  desc: "1680×938 +padding", cell_h: 14, cell_w: 7,  font_size: 14 },
     SizePreset { name: "2K",  desc: "2160×1206 +padding", cell_h: 18, cell_w: 9,  font_size: 18 },
     SizePreset { name: "4K",  desc: "2640×1474 +padding", cell_h: 22, cell_w: 11, font_size: 22 },
 ];
 
-/// 根据显示器推荐默认窗口尺寸
-fn screen_size() -> (f32, f32) {
-    if let Ok(displays) = display_info::DisplayInfo::all() {
-        if let Some(d) = displays.iter().find(|d| d.is_primary).or(displays.first()) {
-            return (d.width as f32, d.height as f32);
-        }
-    }
-    (1920.0, 1080.0)
-}
-
+/// 默认使用自动全屏；窗口预设可通过启动器切换。
 fn recommend_preset() -> usize {
-    let (scr_w, scr_h) = screen_size();
-    let cols = SETTING.resolution.0 as u32;
-    let rows = SETTING.resolution.1 as u32;
-    // 任务栏/标题栏预留 100px
-    let available_h = scr_h as u32 - 100;
-    for (i, preset) in PRESETS.iter().enumerate().rev() {
-        if cols * preset.cell_w <= scr_w as u32 && rows * preset.cell_h <= available_h {
-            return i;
-        }
-    }
     0
 }
 
@@ -197,9 +184,12 @@ fn convert_key_event(event: &KeyEvent, mods: &ModifiersState) -> Option<GameEven
 }
 
 //// 启动器状态 ////
+type GameBackend = WgpuBackend<'static, 'static, ScalingPostProcessor>;
+type GameTerminal = Terminal<GameBackend>;
+
 struct LauncherState {
     window: Arc<Window>,
-    term: Terminal<WgpuBackend<'static, 'static>>,
+    term: GameTerminal,
     selected: usize,
     size_preset: usize,
     should_start: bool,
@@ -226,10 +216,12 @@ impl LauncherState {
 
 //// 游戏状态 ////
 struct GameState {
-    app: App<WgpuBackend<'static, 'static>>,
+    app: App<GameBackend>,
     window: Arc<Window>,
     receiver: Receiver<GameEvent>,
     last_tick: std::time::Instant,
+    auto_fullscreen: bool,
+    surface_size: (u32, u32),
 }
 
 //// 阶段枚举 ////
@@ -276,24 +268,118 @@ fn draw_launcher(frame: &mut Frame, labels: &[String], selected: usize) {
     frame.render_widget(hint, chunks[2]);
 }
 
-//// 创建 WgpuBackend + Terminal 辅助 ////
-fn create_backend_and_terminal(
+
+/// 与 ratatui-wgpu 的 Font::char_width 相同的计算方式。
+fn font_cell_width(height_px: u32) -> u32 {
+    let face = ttf_parser::Face::parse(FONT_DATA, 0).unwrap();
+    let advance = face
+        .glyph_hor_advance(face.glyph_index('m').unwrap_or_default())
+        .unwrap_or_default() as f32;
+    let scale = height_px as f32 / face.height() as f32;
+    (advance * scale) as u32
+}
+
+/// 为全屏窗口选择单元格大小和 Viewport::Shrink 边距。
+/// 要求 cell_w*2 == cell_h，保证 half-block 像素画为正方形、内容比例固定。
+fn choose_fullscreen_layout(
+    size: PhysicalSize<u32>,
+    cols: u32,
+    rows: u32,
+) -> (u32, u32, u32, u32) {
+    let max_h = (size.height / rows).max(2);
+    let mut chosen = None;
+    for h in (2..=max_h).rev() {
+        let cw = font_cell_width(h);
+        if cw == 0 || cw * 2 != h {
+            continue;
+        }
+        if cols * cw <= size.width && rows * h <= size.height {
+            chosen = Some((h, cw));
+            break;
+        }
+    }
+    let (cell_h, cell_w) = chosen.unwrap_or_else(|| {
+        let h = (max_h & !1).max(2);
+        (h, (h / 2).max(1))
+    });
+    let content_w = cols * cell_w;
+    let content_h = rows * cell_h;
+    let inset_w = size.width.saturating_sub(content_w);
+    let inset_h = size.height.saturating_sub(content_h);
+    (cell_h, cell_w, inset_w, inset_h)
+}
+
+fn build_fullscreen_terminal(
     window: &Arc<Window>,
+    size: PhysicalSize<u32>,
+) -> (GameTerminal, (u32, u32)) {
+    let cols = SETTING.resolution.0 as u32;
+    let rows = SETTING.resolution.1 as u32;
+    let (cell_h, cell_w, inset_w, inset_h) =
+        choose_fullscreen_layout(size, cols, rows);
+    let content_w = cols * cell_w;
+    let content_h = rows * cell_h;
+    tracing::info!(
+        "fullscreen surface {}x{}, cell {}x{}, content {}x{}, inset {}x{}",
+        size.width,
+        size.height,
+        cell_w,
+        cell_h,
+        content_w,
+        content_h,
+        inset_w,
+        inset_h,
+    );
+    let terminal = build_terminal(
+        window,
+        size.width,
+        size.height,
+        cell_h,
+        cell_w,
+        cell_h,
+        cols,
+        rows,
+        inset_w,
+        inset_h,
+    );
+    (terminal, (size.width, size.height))
+}
+
+//// 创建 WgpuBackend + Terminal 辅助 ////
+fn build_terminal(
+    window: &Arc<Window>,
+    surface_w: u32,
+    surface_h: u32,
     font_size: u32,
     cell_w: u32,
     cell_h: u32,
     cols: u32,
     rows: u32,
-) -> Terminal<WgpuBackend<'static, 'static>> {
+    inset_w: u32,
+    inset_h: u32,
+) -> GameTerminal {
     let font = Font::new(FONT_DATA).unwrap();
-    let pix_w = cols * cell_w;
-    let pix_h = rows * cell_h;
+    let content_w = cols * cell_w;
+    let content_h = rows * cell_h;
     let dims = Dimensions {
-        width: NonZeroU32::new(pix_w).unwrap(),
-        height: NonZeroU32::new(pix_h).unwrap(),
+        width: NonZeroU32::new(surface_w).unwrap(),
+        height: NonZeroU32::new(surface_h).unwrap(),
+    };
+    let viewport = if inset_w == 0 && inset_h == 0 {
+        Viewport::Full
+    } else {
+        Viewport::Shrink {
+            width: inset_w,
+            height: inset_h,
+        }
+    };
+    let settings = ScalingSettings {
+        content_width: content_w,
+        content_height: content_h,
     };
     let backend = pollster::block_on(
-        Builder::from_font(font)
+        Builder::<ScalingPostProcessor>::from_font_and_user_data(font, settings)
+            .with_viewport(viewport)
             .with_font_size_px(font_size)
             .with_dimensions(dims)
             .with_bg_color(DARK_GRAY)
@@ -301,6 +387,20 @@ fn create_backend_and_terminal(
     )
     .unwrap();
     Terminal::new(backend).unwrap()
+}
+
+/// 固定尺寸窗口：内容纹理与窗口 1:1。
+fn create_backend_and_terminal(
+    window: &Arc<Window>,
+    font_size: u32,
+    cell_w: u32,
+    cell_h: u32,
+    cols: u32,
+    rows: u32,
+) -> GameTerminal {
+    let w = cols * cell_w;
+    let h = rows * cell_h;
+    build_terminal(window, w, h, font_size, cell_w, cell_h, cols, rows, 0, 0)
 }
 
 //// winit ApplicationHandler ////
@@ -312,6 +412,11 @@ struct AppHandler {
 impl AppHandler {
     /// 从启动器过渡到游戏
     fn init_game(&mut self, event_loop: &ActiveEventLoop, size_preset: usize) {
+        if PRESETS[size_preset].font_size == 0 {
+            self.init_game_fullscreen(event_loop);
+            return;
+        }
+
         let cols = SETTING.resolution.0 as u32;
         let rows = SETTING.resolution.1 as u32;
 
@@ -346,6 +451,56 @@ impl AppHandler {
             window,
             receiver,
             last_tick: time::Instant::now(),
+            auto_fullscreen: false,
+            surface_size: (inner_w, inner_h),
+        }));
+    }
+
+    /// 自动全屏：固定逻辑分辨率 239×67，按屏幕尺寸选择最大整数网格，
+    /// 由 GPU PostProcessor 等比缩放居中显示（不拉伸）。
+    fn init_game_fullscreen(&mut self, event_loop: &ActiveEventLoop) {
+        let monitor = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next());
+
+        let attrs = match &monitor {
+            Some(m) => WindowAttributes::default()
+                .with_title(&SETTING.window_title)
+                .with_inner_size(m.size())
+                .with_fullscreen(Some(Fullscreen::Borderless(Some(m.clone())))),
+            None => WindowAttributes::default()
+                .with_title(&SETTING.window_title)
+                .with_inner_size(winit::dpi::LogicalSize::new(1920.0, 1080.0))
+                .with_resizable(false),
+        };
+        let window = Arc::new(event_loop.create_window(attrs).unwrap());
+
+        // 以显示器物理分辨率作为 surface 尺寸（全屏窗口最终就是这个大小，
+        // 避免某些窗口系统下 inner_size 在创建瞬间还是旧的默认值）。
+        let mut size = monitor
+            .as_ref()
+            .map(|m| m.size())
+            .unwrap_or_else(|| window.inner_size());
+        if size.width == 0 || size.height == 0 {
+            size = PhysicalSize::new(1920, 1080);
+        }
+
+        // 初始化事件系统
+        let (looper, receiver) = EventLooper::new_with_provider(256, Box::new(NoopProvider));
+        EventSender::init(looper.sender.clone());
+        EventManager::init(looper);
+        EventManager::with_looper(|l| l.cool_down(Duration::from_millis(100)));
+
+        let (terminal, surface_size) = build_fullscreen_terminal(&window, size);
+        let app = App::new(terminal);
+
+        self.phase = Some(AppPhase::Game(GameState {
+            app,
+            window,
+            receiver,
+            last_tick: time::Instant::now(),
+            auto_fullscreen: true,
+            surface_size,
         }));
     }
 
@@ -492,7 +647,24 @@ impl ApplicationHandler for AppHandler {
                     let _ = EventSender::sender_event(convert_crossterm_event(ct_event));
                 }
                 WindowEvent::Resized(size) => {
-                    game.app.terminal.backend_mut().resize(size.width, size.height);
+                    if size.width == 0 || size.height == 0 {
+                        return;
+                    }
+                    if game.auto_fullscreen {
+                        if (size.width, size.height) != game.surface_size {
+                            let (terminal, surface_size) =
+                                build_fullscreen_terminal(&game.window, size);
+                            game.app.terminal = terminal;
+                            game.surface_size = surface_size;
+                            tracing::info!(
+                                "fullscreen resized to {}x{}",
+                                size.width,
+                                size.height,
+                            );
+                        }
+                    } else {
+                        game.app.terminal.backend_mut().resize(size.width, size.height);
+                    }
                 }
                 WindowEvent::Focused(true) => {
                     game.window.request_redraw();
