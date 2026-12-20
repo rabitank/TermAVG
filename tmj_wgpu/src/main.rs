@@ -216,7 +216,7 @@ impl LauncherState {
 
 //// 游戏状态 ////
 struct GameState {
-    app: App<GameBackend>,
+    app: Option<App<GameBackend>>,
     window: Arc<Window>,
     receiver: Receiver<GameEvent>,
     last_tick: std::time::Instant,
@@ -377,8 +377,16 @@ fn build_terminal(
         content_width: content_w,
         content_height: content_h,
     };
+    let instance = ratatui_wgpu::wgpu::Instance::new(
+        &ratatui_wgpu::wgpu::InstanceDescriptor {
+            backends: ratatui_wgpu::wgpu::Backends::PRIMARY,
+            ..Default::default()
+        }
+        .with_env(),
+    );
     let backend = pollster::block_on(
         Builder::<ScalingPostProcessor>::from_font_and_user_data(font, settings)
+            .with_instance(instance)
             .with_viewport(viewport)
             .with_font_size_px(font_size)
             .with_dimensions(dims)
@@ -447,7 +455,7 @@ impl AppHandler {
         let app = App::new(terminal);
 
         self.phase = Some(AppPhase::Game(GameState {
-            app,
+            app: Some(app),
             window,
             receiver,
             last_tick: time::Instant::now(),
@@ -495,7 +503,7 @@ impl AppHandler {
         let app = App::new(terminal);
 
         self.phase = Some(AppPhase::Game(GameState {
-            app,
+            app: Some(app),
             window,
             receiver,
             last_tick: time::Instant::now(),
@@ -652,9 +660,18 @@ impl ApplicationHandler for AppHandler {
                     }
                     if game.auto_fullscreen {
                         if (size.width, size.height) != game.surface_size {
-                            let (terminal, surface_size) =
-                                build_fullscreen_terminal(&game.window, size);
-                            game.app.terminal = terminal;
+                            let surface_size = {
+                                let app = game.app.take().unwrap();
+                                let App {
+                                    terminal: old_terminal,
+                                    game: game_cell,
+                                } = app;
+                                drop(old_terminal);
+                                let (terminal, surface_size) =
+                                    build_fullscreen_terminal(&game.window, size);
+                                game.app = Some(App { terminal, game: game_cell });
+                                surface_size
+                            };
                             game.surface_size = surface_size;
                             tracing::info!(
                                 "fullscreen resized to {}x{}",
@@ -662,8 +679,8 @@ impl ApplicationHandler for AppHandler {
                                 size.height,
                             );
                         }
-                    } else {
-                        game.app.terminal.backend_mut().resize(size.width, size.height);
+                    } else if let Some(app) = game.app.as_mut() {
+                        app.terminal.backend_mut().resize(size.width, size.height);
                     }
                 }
                 WindowEvent::Focused(true) => {
@@ -700,6 +717,9 @@ impl ApplicationHandler for AppHandler {
             }
 
             Some(AppPhase::Game(game)) => {
+                let Some(app) = game.app.as_mut() else {
+                    return;
+                };
                 let tick = game.last_tick.elapsed();
                 game.last_tick = time::Instant::now();
 
@@ -715,7 +735,7 @@ impl ApplicationHandler for AppHandler {
 
                 // 游戏逻辑阶段
                 {
-                    let mut g = game.app.game.borrow_mut();
+                    let mut g = app.game.borrow_mut();
                     while let Ok(event) = game.receiver.try_recv() {
                         if !g.handle_event(&event).context("event").is_ok_and(|v| v) {
                             return;
@@ -729,12 +749,12 @@ impl ApplicationHandler for AppHandler {
 
                 // 渲染阶段
                 {
-                    let g = game.app.game.borrow_mut();
-                    let _ = game.app.terminal.draw(|f| g.draw(f));
+                    let g = app.game.borrow();
+                    let _ = app.terminal.draw(|f| g.draw(f));
                 }
 
                 // 退出检测
-                if game.app.game.borrow().game_flow.borrow().is_ready_quit() {
+                if app.game.borrow().game_flow.borrow().is_ready_quit() {
                     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         AUDIOM.with(|a| {
                             let _ = a.replace(None);
