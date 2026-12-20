@@ -74,6 +74,13 @@ impl SteamManager {
         if std::path::Path::new("steam_appid.txt").exists() {
             return false;
         }
+        // 已经由 Steam 启动（Steam 会设置这些环境变量），不要再次触发重启检查。
+        if std::env::var_os("SteamAppId").is_some()
+            || std::env::var_os("SteamGameId").is_some()
+            || std::env::var_os("SteamClientLaunch").is_some()
+        {
+            return false;
+        }
         steamworks::restart_app_if_necessary(AppId(app_id()))
     }
 

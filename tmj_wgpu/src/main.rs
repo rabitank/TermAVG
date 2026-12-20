@@ -581,14 +581,35 @@ impl ApplicationHandler for AppHandler {
     }
 }
 
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        let path = pathes::path("panic.log");
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let _ = writeln!(f, "{info}\n{}", std::backtrace::Backtrace::force_capture());
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() {
     init_log();
+    install_panic_hook();
+    tracing::info!("tmj_gui starting");
 
-    if SteamManager::restart_if_necessary() {
+    let relaunch = SteamManager::restart_if_necessary();
+    tracing::info!("SteamManager::restart_if_necessary = {relaunch}");
+    if relaunch {
         tracing::info!("relaunching through Steam");
         return;
     }
     SteamManager::init();
+    tracing::info!("SteamManager::init done");
 
     let event_loop = EventLoop::new().unwrap();
     let mut handler = AppHandler {
@@ -596,5 +617,7 @@ fn main() {
         modifiers: ModifiersState::default(),
     };
 
+    tracing::info!("event loop starting");
     let _ = event_loop.run_app(&mut handler);
+    tracing::info!("event loop exited");
 }
